@@ -1,0 +1,20 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "Node16",
+    "moduleResolution": "Node16",
+    "rootDir": ".",
+    "outDir": ".medusa/server",
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false,
+    "jsx": "react-jsx",
+    "emitDecoratorMetadata": true,
+    "experimentalDecorators": true
+  },
+  "include": ["medusa-config.ts", "src/**/*.ts", ".medusa/types/**/*.ts"],
+  "exclude": ["node_modules", ".medusa/server", ".medusa/admin"],
+  "ts-node": {
+    "experimentalResolver": true
+  }
+}

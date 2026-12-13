@@ -1,0 +1,29 @@
+{
+  "name": "@exportshop/storefront-sdk",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./next": {
+      "types": "./dist/adapters/next.d.ts",
+      "default": "./dist/adapters/next.js"
+    },
+    "./node-http": {
+      "types": "./dist/adapters/node-http.d.ts",
+      "default": "./dist/adapters/node-http.js"
+    }
+  },
+  "dependencies": {
+    "@exportshop/commerce-core": "workspace:*",
+    "@exportshop/tenant-config": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
+}
