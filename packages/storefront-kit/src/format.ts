@@ -18,6 +18,7 @@ export function formatMoney(
 }
 
 export function formatOrderStatus(paymentStatus: string, platformStatus?: string): string {
+  if (platformStatus === "manual_hold") return "Manual review — fulfillment on hold"
   if (
     paymentStatus === "awaiting_async_confirmation" ||
     platformStatus === "payment_received_pending_review"

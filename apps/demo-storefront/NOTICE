@@ -1,0 +1,21 @@
+ExportShop demo-storefront
+==========================
+
+The page structure, responsive layout ideas, and visual direction of this
+application are lightweight original adaptations informed by the MIT-licensed
+Medusa Next.js Starter:
+
+  Project: medusajs/nextjs-starter-medusa
+  Source: https://github.com/medusajs/nextjs-starter-medusa
+  License: MIT; see LICENSE in this directory
+  License source:
+  https://raw.githubusercontent.com/medusajs/nextjs-starter-medusa/main/LICENSE
+
+This is not a verbatim copy of the starter. It uses original demo content,
+host CSS and React composition around @exportshop/storefront-kit. The official
+Medusa JavaScript SDK and direct Medusa storefront data-access patterns were
+not retained. All browser commerce requests go to the same-origin
+/api/commerce/[...path] route and are handled by @exportshop/storefront-sdk.
+
+Modifications and application code are Copyright (c) 2026 ExportShop
+contributors and are provided under the same MIT terms where applicable.

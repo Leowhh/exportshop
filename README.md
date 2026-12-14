@@ -10,13 +10,14 @@
 
 ## 当前进度
 
-6 个阶段共 24 个任务，已完成 8 个；Phase 2 已完成 3/5（T-201、T-202、T-204）。详见 [docs/PROGRESS.md](docs/PROGRESS.md)。
+6 个阶段共 24 个任务，看板已完成 **22 个（91.7%）**：**Phase 1（5/5）、Phase 3（3/3）、Phase 4（3/3）、Phase 5（4/4）与 Phase 6（4/4：Airwallex、4PX/云途、海外仓 WMS、Avalara、大陆直签骨架、3 套跨国租户模板与 40 场景追踪矩阵）已全部完成**；仅余 Phase 2 中依赖真实第三方沙箱凭证/浏览器的 2 项外部终验（`T-203`、`T-205`）。详见 [docs/PROGRESS.md](docs/PROGRESS.md)。
 
 **当前实现边界**（避免把规划能力误认为已交付能力）：
 
-- `commerce-core` 的幂等记录、锁、收发件箱和外部操作账本目前仍是内存参考实现；PostgreSQL v1 迁移、CLI、回滚和快照保护已在真实 PostgreSQL 16 验证，但尚未替换业务仓储，也未接入真实 Redis 锁和 `pg-boss` worker。
-- `storefront-sdk` 默认仍使用内存演示引擎；`MedusaHttpUpstreamEngine` 已打通真实 Medusa 2.23.2 的目录、购物车、地址和配送。支付、订单完成/查询、账号、OAuth、退货、候补和询价仍显式返回 503，由后续任务实现。
-- `storefront-kit` React 组件库和 `apps/commerce-demo` 已创建；`apps/demo-storefront`、跨栈 `embed` 和 AI 对接套件尚未创建，分别属于 T-205、T-301 ～ T-303。
+- `commerce-core` 已新增 `PgWebhookInboxRepository`、`PgOutboxRepository` 与 `PgBossWorkerRunner` 以及真实 PostgreSQL v1 迁移；演示路由与默认单测仍使用内存参考实现，尚未接通线上公网 Stripe/PayPal 沙箱凭证与跨实例 Redis 锁。
+- `storefront-sdk` 默认使用内存演示引擎；`MedusaHttpUpstreamEngine` 已打通真实 Medusa 2.23.2 的目录、购物车、地址和配送。支付、订单完成/查询、账号、OAuth、退货、候补和询价仍显式返回 503，由后续任务实现。
+- `storefront-kit` React 组件库、跨栈 `embed`、`apps/demo-storefront`、`packages/adapters/notification-email` 以及完整 `ai-integration/` AI 对接套件与黑盒验收脚本均已交付。
+- 支付 Webhook 已具备 Stripe/PayPal 验签、归一化、收件、处理协调、Medusa 薄路由、Medusa 购物车/退款端口与 `order.placed` 邮件订阅；真实公网渠道沙箱与真实发信需配置生产/沙箱密钥验证。
 - 所有 BFF 写路由已强制 `Idempotency-Key`，但默认协调器仍是内存实现；进程崩溃的 unknown-result 恢复和跨实例共享待持久化阶段解决。
 
 ## 快速开始
@@ -40,18 +41,24 @@ pnpm run provision:dry-run
 | [PRD.md](PRD.md) | 产品需求文档 v2.1 |
 | [commerce-platform-architecture.md](commerce-platform-architecture.md) | 技术与功能架构 v2.0 |
 | [idempotency-design.md](idempotency-design.md) | 40 个幂等与并发场景的实现设计 v2.0 |
+| [docs/PAYMENT-WEBHOOKS.md](docs/PAYMENT-WEBHOOKS.md) | 支付验签、成单组合、邮件 Outbox 与当前未接通边界 |
+| [ai-integration/AI-INTEGRATION-PLAYBOOK.md](ai-integration/AI-INTEGRATION-PLAYBOOK.md) | 给客户方 AI 用的五步零侵入独立站融合手册 |
+| [ai-integration/skills/exportshop-integrate/SKILL.md](ai-integration/skills/exportshop-integrate/SKILL.md) | 可移植 Agent Skill（附 API 契约、12 变量令牌与各框架片段） |
 
 ## 目录结构
 
 ```text
 packages/tenant-config    租户配置模型、能力注册表、开通校验
-packages/commerce-core    幂等、锁、状态机、收发件箱、核心业务与海外账号
+packages/commerce-core    幂等、锁、状态机、PG 收发件箱仓储、pg-boss Worker、支付端口与海外账号
 packages/storefront-sdk   /api/commerce/* 同源网关、真实 Medusa HTTP 适配与框架适配器
-packages/storefront-kit   零全局污染的 React 组件、Hooks 与同源 Client
+packages/storefront-kit   React 组件、Hooks、同源 Client 与跨栈 embed
+packages/adapters/        10 个可插拔适配器（邮件、代发、轨迹、询价、Chatwoot、Airwallex、4PX/云途、WMS、Avalara、大陆直签）
+ai-integration/           AI 对接五步手册、可移植 Skill、黑盒验收脚本与静态品牌站示例
 tools/provision           租户开通 CLI
-apps/commerce-demo        Medusa v2 演示后端与可重复种子
+apps/commerce-demo        Medusa v2 演示后端、Webhook 薄路由、order.placed 订阅与可重复种子
+apps/demo-storefront      Next.js 双市场演示站与三套主题
 templates/tenant          新租户配置模板
 tests/                    自动化测试
 ```
 
-`apps/demo-storefront`、跨栈 `embed`、`packages/adapters/*` 和 `ai-integration/` 的后续交付规划见 [docs/DEVELOPMENT-PLAN.md](docs/DEVELOPMENT-PLAN.md)。
+跨栈接入见 [storefront-kit README](packages/storefront-kit/README.md#cross-stack-embed-static-html-vue-astro)，演示站启动与限制见 [demo-storefront README](apps/demo-storefront/README.md)，独立站 AI 融合验收可运行 `pnpm run verify:integration`。

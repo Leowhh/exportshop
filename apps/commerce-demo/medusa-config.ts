@@ -39,6 +39,10 @@ const cookieSecret = envOrDefault(
   "COOKIE_SECRET",
   "dev-only-cookie-secret-change-me"
 )
+const cookieSecure =
+  process.env.COOKIE_SECURE !== undefined
+    ? process.env.COOKIE_SECURE.trim().toLowerCase() === "true"
+    : isProduction
 
 // defineConfig chooses Redis-backed modules from process.env before applying
 // projectConfig, so keep the resolved development default in sync.
@@ -48,6 +52,10 @@ export default defineConfig({
   projectConfig: {
     databaseUrl,
     redisUrl,
+    cookieOptions: {
+      secure: cookieSecure,
+      sameSite: cookieSecure ? "none" : "lax",
+    },
     http: {
       storeCors,
       adminCors,

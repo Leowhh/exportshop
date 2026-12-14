@@ -112,6 +112,9 @@ export type WebhookProcessDecision =
 export class WebhookInboxService {
   private readonly recordsById = new Map<string, WebhookInboxRecord>()
   private readonly uniqueProviderEvent = new Map<string, string>()
+  private readonly publishFailed = new Set<string>()
+  private readonly scheduledAttempts = new Map<string, number>()
+  private readonly initialPublishes = new Map<string, Promise<void>>()
 
   constructor(
     private readonly queue: QueueScheduler = new InMemoryQueueScheduler(),
@@ -126,6 +129,75 @@ export class WebhookInboxService {
   public computeWebhookBackoffSeconds(attempts: number): number {
     const idx = Math.max(0, Math.min(attempts - 1, WEBHOOK_BACKOFF_SECONDS.length - 1))
     return WEBHOOK_BACKOFF_SECONDS[idx]!
+  }
+
+  private async scheduleProcessing(
+    record: WebhookInboxRecord,
+    options: {
+      startAfterSeconds?: number
+      force?: boolean
+      attempt?: number
+      phase?: "initial" | "attempt"
+      assertCurrent?: () => Promise<void>
+      shouldCommit?: () => boolean
+    } = {}
+  ): Promise<void> {
+    const phase = options.phase ?? (record.status === "received" ? "initial" : "attempt")
+    const attempt = options.attempt ?? (phase === "initial" ? 0 : record.attempts)
+    if (
+      !options.force &&
+      !this.publishFailed.has(record.id) &&
+      this.scheduledAttempts.get(record.id) === attempt
+    ) {
+      return
+    }
+    await options.assertCurrent?.()
+    await this.queue.enqueue(
+      "platform.webhook.process",
+      { inboxId: record.id, provider: record.provider, eventId: record.eventId },
+      {
+        singletonKey: `webhook:${record.provider}:${record.eventId}:${
+          phase === "initial" ? "initial" : `attempt:${attempt}`
+        }`,
+        startAfterSeconds: options.startAfterSeconds ?? 0,
+        expireInSeconds: 300,
+      }
+    )
+    await options.assertCurrent?.()
+    if (options.shouldCommit && !options.shouldCommit()) return
+    this.publishFailed.delete(record.id)
+    this.scheduledAttempts.set(record.id, attempt)
+  }
+
+  /** Re-schedule a deferred/retry record after a failed publish. */
+  async ensureScheduled(inboxId: string): Promise<boolean> {
+    const record = this.recordsById.get(inboxId)
+    if (!record || ["processed", "ignored", "dead"].includes(record.status)) {
+      return false
+    }
+    if (!this.publishFailed.has(inboxId)) return false
+    return this.locks.withLocks(
+      [`job:webhook-inbox:${inboxId}`],
+      async ({ assertCurrent }) => {
+        if (
+          ["processed", "ignored", "dead"].includes(record.status) ||
+          !this.publishFailed.has(inboxId)
+        ) {
+          return false
+        }
+        const delay = record.nextRetryAt
+          ? Math.max(0, Math.ceil((record.nextRetryAt - Date.now()) / 1000))
+          : 0
+        await this.scheduleProcessing(record, {
+          startAfterSeconds: delay,
+          force: true,
+          assertCurrent,
+        })
+        await assertCurrent()
+        return true
+      },
+      { ownerId: `webhook-schedule:${inboxId}` }
+    )
   }
 
   /**
@@ -164,6 +236,16 @@ export class WebhookInboxService {
     const uk = this.uniqueKey(provider, eventId)
     const existingId = this.uniqueProviderEvent.get(uk)
     if (existingId) {
+      const pendingPublish = this.initialPublishes.get(existingId)
+      if (pendingPublish) {
+        try {
+          await pendingPublish
+        } catch {
+          // The first caller receives the enqueue error. A concurrent duplicate
+          // was waiting on that same promise and must still attempt compensation.
+        }
+      }
+      await this.ensureScheduled(existingId)
       return { statusCode: 200, duplicate: true, inboxId: existingId }
     }
 
@@ -187,11 +269,22 @@ export class WebhookInboxService {
     this.recordsById.set(id, record)
     this.uniqueProviderEvent.set(uk, id)
 
-    await this.queue.enqueue(
-      "platform.webhook.process",
-      { inboxId: id, provider, eventId },
-      { singletonKey: `webhook:${provider}:${eventId}`, expireInSeconds: 300 }
-    )
+    const initialPublish = this.scheduleProcessing(record, {
+      force: true,
+      shouldCommit: () => record.status === "received" && record.attempts === 0,
+    })
+    this.initialPublishes.set(id, initialPublish)
+    try {
+      await initialPublish
+    } catch (error) {
+      if (record.status === "received" && record.attempts === 0) {
+        this.publishFailed.add(id)
+        record.lastError = error instanceof Error ? error.message : String(error)
+      }
+      throw error
+    } finally {
+      this.initialPublishes.delete(id)
+    }
 
     return { statusCode: 200, duplicate: false, inboxId: id }
   }
@@ -216,18 +309,47 @@ export class WebhookInboxService {
     if (!record) {
       throw new Error(`Webhook inbox record "${inboxId}" not found.`)
     }
-    if (
-      record.status === "processed" ||
-      record.status === "ignored" ||
-      record.status === "dead"
-    ) {
-      return { ...record }
-    }
-
-    const lockKeys = record.resourceRef ? [`payment:${record.resourceRef}`] : []
-    const run = async () => {
+    const lockKeys = [
+      `job:webhook-inbox:${record.id}`,
+      ...(record.resourceRef ? [`payment:${record.resourceRef}`] : []),
+    ]
+    const run = async ({ assertCurrent }: { assertCurrent: () => Promise<void> }) => {
+      await assertCurrent()
+      // Re-check after waiting: a concurrent delivery may already have reached
+      // a terminal state, and must not be rolled back by this invocation.
+      if (
+        record.status === "processed" ||
+        record.status === "ignored" ||
+        record.status === "dead"
+      ) {
+        return { ...record }
+      }
+      if (
+        record.status === "deferred" &&
+        record.nextRetryAt !== null &&
+        record.nextRetryAt > now
+      ) {
+        return { ...record }
+      }
       record.attempts += 1
-      const decision = await handler({ ...record })
+      const attempt = record.attempts
+      let decision: WebhookProcessDecision
+      let handlerError: unknown = null
+      try {
+        decision = await handler({ ...record })
+      } catch (error) {
+        handlerError = error
+        // A transient processor failure must also become an inspectable retry
+        // state; otherwise the record remains "received" forever in memory.
+        decision = {
+          outcome: "defer",
+          reason: error instanceof Error ? error.message : String(error),
+        }
+      }
+
+      // A stale lease must never commit over a newer execution. Check both
+      // before mutating and before acknowledging a terminal/deferred result.
+      await assertCurrent()
 
       if (decision.outcome === "processed") {
         record.status = "processed"
@@ -246,7 +368,8 @@ export class WebhookInboxService {
       }
 
       // Deferred (out-of-order P-02 or record not yet committed P-09)
-      record.lastError = decision.reason
+      const processingReason = decision.reason
+      record.lastError = processingReason
       if (now - record.receivedAt >= WEBHOOK_DEAD_THRESHOLD_MS) {
         record.status = "dead"
         record.nextRetryAt = null
@@ -254,29 +377,39 @@ export class WebhookInboxService {
         return { ...record }
       }
 
-      const backoffSec = this.computeWebhookBackoffSeconds(record.attempts)
+      const backoffSec = this.computeWebhookBackoffSeconds(attempt)
       record.status = "deferred"
       record.nextRetryAt = now + backoffSec * 1000
 
-      await this.queue.enqueue(
-        "platform.webhook.process",
-        { inboxId: record.id, provider: record.provider, eventId: record.eventId },
-        {
-          singletonKey: `webhook:${record.provider}:${record.eventId}:attempt:${record.attempts}`,
+      try {
+        await this.scheduleProcessing(record, {
           startAfterSeconds: backoffSec,
-          expireInSeconds: 300,
-        }
-      )
+          attempt,
+          phase: "attempt",
+          assertCurrent,
+        })
+        // The queue may resolve after this lease expired even when its own
+        // enqueue succeeded. Never let that stale publish clear newer state.
+        await assertCurrent()
+      } catch (scheduleError) {
+        await assertCurrent()
+        this.publishFailed.add(record.id)
+        const scheduleMessage = scheduleError instanceof Error
+          ? scheduleError.message
+          : String(scheduleError)
+        record.lastError = `${processingReason}; retry scheduling failed: ${scheduleMessage}`
+        throw new AggregateError(
+          [handlerError ?? new Error(processingReason), scheduleError],
+          `Webhook processing deferred: ${processingReason}; retry scheduling failed: ${scheduleMessage}`
+        )
+      }
 
       return { ...record }
     }
 
-    if (lockKeys.length > 0) {
-      return this.locks.withLocks(lockKeys, run, {
-        ownerId: `webhook:${record.provider}:${record.eventId}`,
-      })
-    }
-    return run()
+    return this.locks.withLocks(lockKeys, run, {
+      ownerId: `webhook:${record.provider}:${record.eventId}`,
+    })
   }
 }
 
@@ -299,6 +432,8 @@ export interface OutboxMessageRecord {
 export class OutboxService {
   private readonly messagesById = new Map<string, OutboxMessageRecord>()
   private readonly uniqueTopicDedupe = new Map<string, string>()
+  private readonly publishFailed = new Set<string>()
+  private readonly locks = new BusinessLockManager()
 
   constructor(
     private readonly queue: QueueScheduler = new InMemoryQueueScheduler(),
@@ -346,16 +481,71 @@ export class OutboxService {
     this.messagesById.set(id, record)
     this.uniqueTopicDedupe.set(uk, id)
 
-    await this.queue.enqueue(
-      "platform.outbox.deliver",
-      { messageId: id, topic: record.topic },
-      {
-        singletonKey: `outbox:${record.topic}:${record.dedupeKey}`,
-        expireInSeconds: 300,
+    try {
+      await this.queue.enqueue(
+        "platform.outbox.deliver",
+        { messageId: id, topic: record.topic },
+        {
+          singletonKey: `outbox:${record.topic}:${record.dedupeKey}`,
+          expireInSeconds: 300,
+        }
+      )
+      // A worker may already have retried and recorded a later publish
+      // failure. This older initial publish must not clear that marker.
+      if (record.status === "pending" && record.attempts === 0) {
+        this.publishFailed.delete(id)
       }
-    )
+    } catch (error) {
+      if (record.status === "pending" && record.attempts === 0) {
+        this.publishFailed.add(id)
+        record.lastError = error instanceof Error ? error.message : String(error)
+      }
+      throw error
+    }
 
     return { message: { ...record }, deduplicated: false }
+  }
+
+  /**
+   * Re-schedules a pending message after the initial queue publish failed.
+   * Returns false when no publish compensation is needed.
+   */
+  async ensureScheduled(messageId: string, now = Date.now()): Promise<boolean> {
+    const record = this.messagesById.get(messageId)
+    if (!record || record.status !== "pending" || !this.publishFailed.has(messageId)) {
+      return false
+    }
+    return this.locks.withLocks(
+      [`job:outbox-message:${messageId}`],
+      async ({ assertCurrent }) => {
+        if (record.status !== "pending" || !this.publishFailed.has(messageId)) {
+          return false
+        }
+        const delaySeconds = Math.max(0, Math.ceil((record.nextRetryAt - now) / 1000))
+        await assertCurrent()
+        await this.queue.enqueue(
+          "platform.outbox.deliver",
+          { messageId: record.id, topic: record.topic },
+          {
+            singletonKey: record.attempts > 0
+              ? `outbox:${record.id}:attempt:${record.attempts}`
+              : `outbox:${record.topic}:${record.dedupeKey}`,
+            startAfterSeconds: delaySeconds,
+            expireInSeconds: 300,
+          }
+        )
+        await assertCurrent()
+        this.publishFailed.delete(messageId)
+        return true
+      },
+      { ownerId: `outbox-schedule:${messageId}` }
+    )
+  }
+
+  findByDedupeKey(topic: string, dedupeKey: string): OutboxMessageRecord | undefined {
+    const id = this.uniqueTopicDedupe.get(this.uniqueKey(topic, dedupeKey))
+    const record = id ? this.messagesById.get(id) : undefined
+    return record ? { ...record } : undefined
   }
 
   /**
@@ -365,13 +555,21 @@ export class OutboxService {
   async voidMessage(messageId: string): Promise<boolean> {
     const record = this.messagesById.get(messageId)
     if (!record || record.status === "sent") return false
+    // Cancellation is a deliberate state marker, not a competing lease owner.
+    // An in-flight sender rechecks this before writing sent/retry/dead.
     record.status = "voided"
+    record.sendingStartedAt = null
+    this.publishFailed.delete(messageId)
     return true
   }
 
   getMessage(messageId: string): OutboxMessageRecord | undefined {
     const found = this.messagesById.get(messageId)
     return found ? { ...found } : undefined
+  }
+
+  listMessages(): OutboxMessageRecord[] {
+    return [...this.messagesById.values()].map((record) => ({ ...record }))
   }
 
   /**
@@ -413,42 +611,83 @@ export class OutboxService {
       return { ...record }
     }
 
-    record.status = "sending"
-    record.sendingStartedAt = now
-    record.attempts += 1
-
-    try {
-      await dispatcher({ ...record }, { downstreamIdempotencyKey: record.id })
-      record.status = "sent"
-      record.sentAt = Date.now()
-      record.sendingStartedAt = null
-      record.lastError = null
-      return { ...record }
-    } catch (err) {
-      record.sendingStartedAt = null
-      record.lastError = err instanceof Error ? err.message : String(err)
-
-      if (record.attempts >= this.maxAttempts) {
-        record.status = "dead"
-        this.onDeadLetterAlert?.({ ...record })
+    return this.locks.withLocks([`job:outbox-message:${messageId}`], async ({ assertCurrent }) => {
+      await assertCurrent()
+      if (
+        record.status === "sent" ||
+        record.status === "voided" ||
+        record.status === "dead"
+      ) {
+        return { ...record }
+      }
+      if (record.status === "pending" && record.nextRetryAt > now) {
         return { ...record }
       }
 
-      const backoffSec = Math.min(3600, 15 * 2 ** (record.attempts - 1))
-      record.status = "pending"
-      record.nextRetryAt = now + backoffSec * 1000
+      record.status = "sending"
+      record.sendingStartedAt = now
+      record.attempts += 1
+      const attempt = record.attempts
 
-      await this.queue.enqueue(
-        "platform.outbox.deliver",
-        { messageId: record.id, topic: record.topic },
-        {
-          singletonKey: `outbox:${record.id}:attempt:${record.attempts}`,
-          startAfterSeconds: backoffSec,
-          expireInSeconds: 300,
+      try {
+        await dispatcher({ ...record }, { downstreamIdempotencyKey: record.id })
+        await assertCurrent()
+        const statusAfterDispatch = this.messagesById.get(messageId)?.status
+        if (statusAfterDispatch === "voided") {
+          return { ...this.messagesById.get(messageId)! }
         }
-      )
+        record.status = "sent"
+        record.sentAt = Date.now()
+        record.sendingStartedAt = null
+        record.lastError = null
+        this.publishFailed.delete(messageId)
+        return { ...record }
+      } catch (err) {
+        // A stale sender cannot overwrite the successor's sent/pending state.
+        await assertCurrent()
+        if (this.messagesById.get(messageId)?.status === "voided") {
+          return { ...this.messagesById.get(messageId)! }
+        }
+        record.sendingStartedAt = null
+        record.lastError = err instanceof Error ? err.message : String(err)
 
-      return { ...record }
-    }
+        if (attempt >= this.maxAttempts) {
+          record.status = "dead"
+          this.onDeadLetterAlert?.({ ...record })
+          return { ...record }
+        }
+
+        const backoffSec = Math.min(3600, 15 * 2 ** (attempt - 1))
+        record.status = "pending"
+        record.nextRetryAt = now + backoffSec * 1000
+
+        try {
+          await assertCurrent()
+          await this.queue.enqueue(
+            "platform.outbox.deliver",
+            { messageId: record.id, topic: record.topic },
+            {
+              singletonKey: `outbox:${record.id}:attempt:${attempt}`,
+              startAfterSeconds: backoffSec,
+              expireInSeconds: 300,
+            }
+          )
+          await assertCurrent()
+          this.publishFailed.delete(messageId)
+        } catch (publishError) {
+          await assertCurrent()
+          this.publishFailed.add(messageId)
+          if (publishError !== err) {
+            throw new AggregateError(
+              [err, publishError],
+              `Outbox delivery failed: ${err instanceof Error ? err.message : String(err)}; retry scheduling failed: ${publishError instanceof Error ? publishError.message : String(publishError)}`
+            )
+          }
+          throw publishError
+        }
+
+        return { ...record }
+      }
+    }, { ownerId: `outbox:${messageId}` })
   }
 }

@@ -26,7 +26,7 @@ export interface CommerceClientOptions {
   basePath?: string
   /** Injectable fetch for tests, SSR adapters, or instrumentation. */
   fetch?: typeof fetch
-  /** Included in catalog queries when supplied. */
+  /** Included in catalog queries when supplied. Add-to-cart also validates the transaction market. */
   marketId?: string
   locale?: string
   headers?: HeadersInit
@@ -317,7 +317,7 @@ export class CommerceClient {
   }
 
   addCartItem(
-    input: { variantId: string; quantity: number },
+    input: { variantId: string; quantity: number; marketId?: string; locale?: string },
     options?: MutationOptions
   ): Promise<{ cart: CartDTO }> {
     const action = options?.action ?? this.beginAction("cart.add_item", input)

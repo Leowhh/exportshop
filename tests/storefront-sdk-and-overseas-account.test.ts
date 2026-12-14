@@ -42,6 +42,16 @@ describe("@exportshop/storefront-sdk cross-framework BFF & overseas account syst
     secureCookies: false,
     upstream: demoUpstream,
     resolveHostUser: async () => bridgedHostUser,
+    verifyOAuthIdentity: async ({ provider, credential }) => {
+      if (provider !== "apple" || credential !== "apple-valid-code") {
+        throw new Error("invalid provider credential")
+      }
+      return {
+        email: "overseas.buyer@example.com",
+        externalUserId: "apple_sub_001",
+        emailVerified: true as const,
+      }
+    },
   })
 
   let server: http.Server
@@ -84,6 +94,11 @@ describe("@exportshop/storefront-sdk cross-framework BFF & overseas account syst
     expect(marketData.market.currencyCode).toBe("eur")
     expect(marketData.market.taxInclusive).toBe(true)
     expect(marketData.market.requiresExplicitMarketingOptIn).toBe(true)
+    expect(nextHandlers.GET).toBeTypeOf("function")
+    expect(nextHandlers.POST).toBeTypeOf("function")
+    expect(nextHandlers.PATCH).toBeTypeOf("function")
+    expect(nextHandlers.DELETE).toBeTypeOf("function")
+    expect("PUT" in nextHandlers).toBe(false)
   })
 
   it("enforces all 4 sales modes, JPY zero-decimal catalog, 24h inquiry dedupe (I-06), and one-time restock alert (I-07/N-07)", async () => {
@@ -414,7 +429,68 @@ describe("@exportshop/storefront-sdk cross-framework BFF & overseas account syst
       },
       body: JSON.stringify({}),
     })
-    expect(unverifiedClaim.status).toBe(403)
+    // Registration deliberately issues no session: anonymous claim is unauthenticated.
+    expect(unverifiedClaim.status).toBe(401)
+    expect(unverifiedReg.headers.getSetCookie().some((cookie) => cookie.startsWith("es_session="))).toBe(false)
+
+    const duplicateReg = await fetch(`${baseUrl}/api/commerce/account/register`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "unverified-reg-existing-verified-2",
+      },
+      body: JSON.stringify({
+        email: "overseas.buyer@example.com",
+        countryCode: "de",
+        marketingOptIn: false,
+      }),
+    })
+    expect(duplicateReg.status).toBe(200)
+    expect(duplicateReg.headers.getSetCookie().some((cookie) => cookie.startsWith("es_session="))).toBe(false)
+
+    const duplicateRegOrderRead = await fetch(`${baseUrl}/api/commerce/orders/${orderId}`, {
+      headers: { Cookie: cookieHeader(attackerJar) },
+    })
+    expect(duplicateRegOrderRead.status).toBe(401)
+
+    const unconfiguredOAuthSdk = createStorefrontSdk({
+      tenant: templateTenant,
+      cookieSecret: TEST_COOKIE_SECRET,
+      secureCookies: false,
+      upstream: demoUpstream,
+    })
+    const unconfiguredOAuth = await unconfiguredOAuthSdk.handle(
+      new Request("https://brand.example.com/api/commerce/account/oauth/callback", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://brand.example.com",
+          "Idempotency-Key": "unconfigured-oauth-1",
+        },
+        body: JSON.stringify({
+          provider: "google",
+          credential: "any-code",
+          email: "overseas.buyer@example.com",
+        }),
+      })
+    )
+    expect(unconfiguredOAuth.status).toBe(503)
+
+    const forgedOAuth = await fetch(`${baseUrl}/api/commerce/account/oauth/callback`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "forged-oauth-victim-1",
+      },
+      body: JSON.stringify({
+        provider: "apple",
+        credential: "forged-code",
+        email: "overseas.buyer@example.com",
+        externalUserId: "attacker_sub",
+      }),
+    })
+    expect(forgedOAuth.status).toBe(401)
+    expect(forgedOAuth.headers.getSetCookie().some((cookie) => cookie.startsWith("es_session="))).toBe(false)
 
     // 8. Real owner signs in via Email OTP -> verifies email, merges into SAME customer, and claims guest order!
     const memberJar = new Map<string, string>()
@@ -455,8 +531,7 @@ describe("@exportshop/storefront-sdk cross-framework BFF & overseas account syst
         },
         body: JSON.stringify({
           provider: "apple",
-          email: "overseas.buyer@example.com",
-          externalUserId: "apple_sub_001",
+          credential: "apple-valid-code",
         }),
       })
     ).json()

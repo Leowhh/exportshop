@@ -24,6 +24,12 @@ const NAMESPACE_PRIORITY: Record<LockNamespace, number> = {
 
 export interface LockBackend {
   tryAcquire(key: string, ownerId: string, ttlMs: number): Promise<boolean>
+  /**
+   * Optional ownership probe. Legacy two-method backends remain source and
+   * runtime compatible; BusinessLockManager then checks its local TTL record.
+   * That fallback cannot detect ownership changes made by another process.
+   */
+  isOwner?(key: string, ownerId: string): Promise<boolean>
   release(key: string, ownerId: string): Promise<boolean>
 }
 
@@ -67,6 +73,11 @@ export class InMemoryLockBackend implements LockBackend {
     return true
   }
 
+  async isOwner(key: string, ownerId: string): Promise<boolean> {
+    const current = this.locks.get(key)
+    return Boolean(current && current.ownerId === ownerId && current.expiresAt > Date.now())
+  }
+
   async release(key: string, ownerId: string): Promise<boolean> {
     if (!ownerId) {
       throw new Error("Lock release requires an explicit ownerId (Section 7).")
@@ -94,16 +105,36 @@ export class BusinessLockManager {
 
   async withLocks<T>(
     keys: readonly string[],
-    fn: (ctx: { ownerId: string; orderedKeys: string[] }) => Promise<T>,
+    fn: (ctx: {
+    ownerId: string
+    orderedKeys: string[]
+    assertCurrent: () => Promise<void>
+  }) => Promise<T>,
     options: WithLocksOptions = {}
   ): Promise<T> {
     const ttlMs = options.ttlMs ?? 15_000
     const waitMs = options.waitMs ?? 3_000
-    const ownerId = options.ownerId ?? `tx_${crypto.randomUUID()}`
+    const ownerId = `${options.ownerId ?? "tx"}:${crypto.randomUUID()}`
     const retryBaseMs = options.retryBaseMs ?? 25
 
     const orderedKeys = sortLockKeys(keys)
     const acquiredKeys: string[] = []
+    const localLeases = new Map<string, number>()
+    const assertCurrent = async (): Promise<void> => {
+      for (const key of acquiredKeys) {
+        const isCurrent = this.backend.isOwner
+          ? await this.backend.isOwner(key, ownerId)
+          : (localLeases.get(key) ?? 0) > Date.now()
+        if (!isCurrent) {
+          throw new PlatformError(
+            "REQUEST_IN_PROGRESS",
+            `Lease for resource lock "${key}" was lost before commit; refusing stale execution.`,
+            409,
+            { lockKey: key, ownerId }
+          )
+        }
+      }
+    }
 
     try {
       for (const key of orderedKeys) {
@@ -115,6 +146,7 @@ export class BusinessLockManager {
           acquired = await this.backend.tryAcquire(key, ownerId, ttlMs)
           if (acquired) {
             acquiredKeys.push(key)
+            localLeases.set(key, Date.now() + ttlMs)
             break
           }
           const remaining = deadline - Date.now()
@@ -132,7 +164,9 @@ export class BusinessLockManager {
         }
       }
 
-      return await fn({ ownerId, orderedKeys })
+      const result = await fn({ ownerId, orderedKeys, assertCurrent })
+      await assertCurrent()
+      return result
     } finally {
       for (const key of [...acquiredKeys].reverse()) {
         await this.backend.release(key, ownerId)

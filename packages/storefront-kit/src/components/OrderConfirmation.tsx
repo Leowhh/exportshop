@@ -50,7 +50,9 @@ export function OrderConfirmation({
   }
   if (!order) return <Text tone="muted">No order confirmation is available.</Text>
 
+  const hold = order.platformStatus === "manual_hold"
   const pending =
+    hold ||
     order.paymentStatus === "awaiting_async_confirmation" ||
     order.platformStatus === "payment_received_pending_review"
 
@@ -59,7 +61,12 @@ export function OrderConfirmation({
       <div className={cx("es-order-status", pending ? "es-order-pending" : "es-order-confirmed")}>
         <Heading level={1}>{formatOrderStatus(order.paymentStatus, order.platformStatus)}</Heading>
         <Text>Order {order.id}</Text>
-        {pending ? (
+        {hold ? (
+          <Text>
+            This order is under manual review and fulfillment is on hold. The order and payment
+            records have been preserved; support will contact you if verification is needed.
+          </Text>
+        ) : pending ? (
           <Text>
             Your payment is not yet confirmed. This page can refresh order status; do not send a
             second payment unless your payment provider instructs you to.

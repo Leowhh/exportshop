@@ -30,6 +30,77 @@ services:
       timeout: 5s
       retries: 10
 
+  # Optional self-hosted Chatwoot customer support stack.
+  # Start with: docker compose --profile chatwoot up -d
+  chatwoot-postgres:
+    image: pgvector/pgvector:pg16
+    profiles: ["chatwoot"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${CHATWOOT_PG_USER:-chatwoot}
+      POSTGRES_PASSWORD: ${CHATWOOT_PG_PASSWORD:-chatwoot_dev_password}
+      POSTGRES_DB: ${CHATWOOT_PG_DB:-chatwoot_production}
+    volumes:
+      - exportshop_chatwoot_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${CHATWOOT_PG_USER:-chatwoot} -d ${CHATWOOT_PG_DB:-chatwoot_production}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  chatwoot-web:
+    image: chatwoot/chatwoot:latest
+    profiles: ["chatwoot"]
+    restart: unless-stopped
+    depends_on:
+      chatwoot-postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "${CHATWOOT_PORT:-3001}:3000"
+    environment:
+      RAILS_ENV: production
+      SECRET_KEY_BASE: ${CHATWOOT_SECRET_KEY_BASE:-exportshop-dev-chatwoot-secret-key-base-change-in-production-64chars}
+      FRONTEND_URL: ${CHATWOOT_BASE_URL:-http://localhost:3001}
+      POSTGRES_HOST: chatwoot-postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DATABASE: ${CHATWOOT_PG_DB:-chatwoot_production}
+      POSTGRES_USERNAME: ${CHATWOOT_PG_USER:-chatwoot}
+      POSTGRES_PASSWORD: ${CHATWOOT_PG_PASSWORD:-chatwoot_dev_password}
+      REDIS_URL: redis://redis:6379/1
+      ENABLE_ACCOUNT_SIGNUP: "true"
+    entrypoint: docker/entrypoints/rails.sh
+    command: ["sh", "-c", "bundle exec rails db:chatwoot_prepare && bundle exec rails s -p 3000 -b 0.0.0.0"]
+    volumes:
+      - exportshop_chatwoot_storage:/app/storage
+
+  chatwoot-worker:
+    image: chatwoot/chatwoot:latest
+    profiles: ["chatwoot"]
+    restart: unless-stopped
+    depends_on:
+      chatwoot-postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      RAILS_ENV: production
+      SECRET_KEY_BASE: ${CHATWOOT_SECRET_KEY_BASE:-exportshop-dev-chatwoot-secret-key-base-change-in-production-64chars}
+      FRONTEND_URL: ${CHATWOOT_BASE_URL:-http://localhost:3001}
+      POSTGRES_HOST: chatwoot-postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DATABASE: ${CHATWOOT_PG_DB:-chatwoot_production}
+      POSTGRES_USERNAME: ${CHATWOOT_PG_USER:-chatwoot}
+      POSTGRES_PASSWORD: ${CHATWOOT_PG_PASSWORD:-chatwoot_dev_password}
+      REDIS_URL: redis://redis:6379/1
+    entrypoint: docker/entrypoints/rails.sh
+    command: ["bundle", "exec", "sidekiq", "-C", "config/sidekiq.yml"]
+    volumes:
+      - exportshop_chatwoot_storage:/app/storage
+
 volumes:
   exportshop_pg_data:
   exportshop_redis_data:
+  exportshop_chatwoot_pg_data:
+  exportshop_chatwoot_storage:

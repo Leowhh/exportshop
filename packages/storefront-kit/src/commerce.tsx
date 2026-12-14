@@ -34,6 +34,9 @@ export interface ExecuteActionOptions {
 export interface AddCartItemInput {
   variantId: string
   quantity: number
+  /** Must match the cart's transaction market; used by cross-stack catalog widgets. */
+  marketId?: string
+  locale?: string
 }
 
 export interface CommerceContextValue {

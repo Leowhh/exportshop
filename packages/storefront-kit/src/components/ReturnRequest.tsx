@@ -11,6 +11,8 @@ export interface ReturnRequestProps {
   lineId?: string
   quantity?: number
   reason?: string
+  allowGuestOtp?: boolean
+  defaultGuestEmail?: string
   onLineIdChange?: (lineId: string) => void
   onQuantityChange?: (quantity: number) => void
   onReasonChange?: (reason: string) => void
@@ -26,6 +28,8 @@ export function ReturnRequest({
   lineId: controlledLineId,
   quantity: controlledQuantity,
   reason: controlledReason,
+  allowGuestOtp = false,
+  defaultGuestEmail = "",
   onLineIdChange,
   onQuantityChange,
   onReasonChange,
@@ -34,17 +38,51 @@ export function ReturnRequest({
   className,
 }: ReturnRequestProps) {
   const commerce = useCommerce()
-  const availableLines = useMemo(() => lines ?? order?.items ?? [], [lines, order?.items])
+  const [verifiedGuestOrder, setVerifiedGuestOrder] = useState<OrderDTO | null>(null)
+  const [guestEmail, setGuestEmail] = useState(defaultGuestEmail)
+  const [guestOtpCode, setGuestOtpCode] = useState("")
+  const [guestChallengeId, setGuestChallengeId] = useState<string | null>(null)
+
+  const effectiveOrder = order ?? verifiedGuestOrder
+  const availableLines = useMemo(
+    () => lines ?? effectiveOrder?.items ?? [],
+    [lines, effectiveOrder?.items]
+  )
   const [internalLineId, setInternalLineId] = useState(controlledLineId ?? availableLines[0]?.lineId ?? "")
   const [internalQuantity, setInternalQuantity] = useState(controlledQuantity ?? 1)
   const [internalReason, setInternalReason] = useState(controlledReason ?? "")
-  const lineId = controlledLineId ?? internalLineId
+  const lineId = controlledLineId ?? (internalLineId || availableLines[0]?.lineId || "")
   const quantity = controlledQuantity ?? internalQuantity
   const reason = controlledReason ?? internalReason
   const selectedLine = availableLines.find((line) => line.lineId === lineId)
   const maxQuantity = selectedLine
     ? Math.max(1, selectedLine.quantity - selectedLine.returnedQuantity)
     : 99
+
+  const requestGuestOtpAction = useCommerceAction(
+    "orders.guest_otp_request",
+    (input: { email: string; orderId: string }, act) =>
+      commerce.client.requestGuestOrderOtp(input, { action: act }),
+    {
+      onSuccess: (challenge) => setGuestChallengeId(challenge.challengeId),
+      onError,
+    }
+  )
+
+  const verifyGuestOtpAction = useCommerceAction(
+    "orders.guest_otp_verify",
+    (input: { challengeId: string; code: string }, act) =>
+      commerce.client.verifyGuestOrderOtp(input, { action: act }),
+    {
+      onSuccess: (res) => {
+        setVerifiedGuestOrder(res.order)
+        if (controlledLineId === undefined && res.order.items[0]) {
+          setInternalLineId(res.order.items[0].lineId)
+        }
+      },
+      onError,
+    }
+  )
 
   const action = useCommerceAction(
     "returns.create",
@@ -53,12 +91,84 @@ export function ReturnRequest({
     { onSuccess, onError }
   )
 
+  function submitGuestOtpRequest(event: FormEvent) {
+    event.preventDefault()
+    if (!orderId || !guestEmail.trim()) return
+    void requestGuestOtpAction
+      .execute({ email: guestEmail.trim(), orderId })
+      .catch(() => undefined)
+  }
+
+  function submitGuestOtpVerify(event: FormEvent) {
+    event.preventDefault()
+    if (!guestChallengeId || !guestOtpCode.trim()) return
+    void verifyGuestOtpAction
+      .execute({ challengeId: guestChallengeId, code: guestOtpCode.trim() })
+      .catch(() => undefined)
+  }
+
   function submit(event: FormEvent) {
     event.preventDefault()
     if (!lineId || !reason.trim()) return
     void action
       .execute({ orderId, lineId, quantity, reason: reason.trim() })
       .catch(() => undefined)
+  }
+
+  const needsGuestOtp = allowGuestOtp && !effectiveOrder && availableLines.length === 0
+
+  if (needsGuestOtp) {
+    return (
+      <div className={["es-form", "es-return-request", "es-return-guest-otp", className].filter(Boolean).join(" ")}>
+        <form className="es-form" onSubmit={submitGuestOtpRequest}>
+          <Field label="Order email">
+            <Input
+              type="email"
+              value={guestEmail}
+              onChange={(event) => setGuestEmail(event.target.value)}
+              placeholder="you@example.com"
+              required
+            />
+          </Field>
+          <ErrorNotice
+            error={requestGuestOtpAction.error}
+            onRetry={() => void requestGuestOtpAction.retry().catch(() => undefined)}
+          />
+          <Button
+            type="submit"
+            className="es-button-secondary"
+            disabled={requestGuestOtpAction.loading || !guestEmail.trim()}
+          >
+            {requestGuestOtpAction.loading ? "Sending code…" : "Send 6-digit verification code"}
+          </Button>
+        </form>
+
+        {guestChallengeId ? (
+          <form className="es-form" onSubmit={submitGuestOtpVerify}>
+            <Field label="6-digit verification code">
+              <Input
+                value={guestOtpCode}
+                onChange={(event) => setGuestOtpCode(event.target.value)}
+                placeholder="123456"
+                inputMode="numeric"
+                required
+              />
+            </Field>
+            <ErrorNotice
+              error={verifyGuestOtpAction.error}
+              onRetry={() => void verifyGuestOtpAction.retry().catch(() => undefined)}
+            />
+            <Button
+              type="submit"
+              className="es-button-primary"
+              disabled={verifyGuestOtpAction.loading || !guestOtpCode.trim()}
+            >
+              {verifyGuestOtpAction.loading ? "Verifying…" : "Verify & load order"}
+            </Button>
+          </form>
+        ) : null}
+      </div>
+    )
   }
 
   return (

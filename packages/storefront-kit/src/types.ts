@@ -115,7 +115,7 @@ export interface OrderDTO {
   totalAmount: number
   paymentStatus: "captured" | "awaiting_async_confirmation" | "refunded"
   fulfillmentStatus: "not_fulfilled" | "shipped" | "delivered"
-  platformStatus: "confirmed" | "payment_received_pending_review"
+  platformStatus: "confirmed" | "payment_received_pending_review" | "manual_hold"
   items: OrderItemDTO[]
   shippingAddress: Record<string, unknown>
   billingAddress: Record<string, unknown>

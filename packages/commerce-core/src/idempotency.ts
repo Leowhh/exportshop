@@ -325,7 +325,12 @@ export class RequestIdempotencyCoordinator {
       }
       return { ...outcome, replayed: false, headers: {} }
     } catch (err) {
-      if (err instanceof PlatformError && err.statusCode < 500) {
+      // Some 4xx responses depend on mutable resource state. PRICE_CHANGED can
+      // clear after the buyer empties/switches the bag; caching it as a final
+      // result would make the same safe retry replay a stale rejection.
+      const retryableConflict =
+        err instanceof PlatformError && err.code === "PRICE_CHANGED"
+      if (err instanceof PlatformError && err.statusCode < 500 && !retryableConflict) {
         const body = err.toJSON()
         await this.store.markCompleted({
           scope: input.scope,

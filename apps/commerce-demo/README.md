@@ -6,7 +6,7 @@
 >
 > 从 I-4 修复起，seed 会在任何 upsert 前打印不含密码的目标主机、端口和库名，并检查订单/客户总数；已有订单或客户时默认拒绝。`NODE_ENV=production`（以及 staging 等未知环境）必须同时显式设置 `ALLOW_DEMO_SEED=true` 和 `ALLOW_DEMO_SEED_CONFIRM=I_UNDERSTAND_DEMO_DATA_WILL_BE_UPSERTED`，二者缺一不可。即使双确认，只要库中已有订单或客户，仍会再次拒绝；只有额外设置 `ALLOW_DEMO_SEED_WITH_EXISTING_BUSINESS_DATA=true` 才能越过这层业务数据保护，其后果由执行者承担。生产双确认和业务数据覆盖开关都不是“安全模式”，只是对高风险操作的显式知情确认。
 
-通用演示租户的 Medusa v2 后端，固定 Medusa `2.23.2`。本目录只包含 T-202 所需的配置、目录/市场种子和最小销售模式 metadata；**不包含** Stripe/PayPal 支付闭环、询价模块、候补模块、后台 Widget、邮件通知或真实物流履约集成。
+通用演示租户的 Medusa v2 后端，固定 Medusa `2.23.2`。本目录包含 T-202 的目录/市场种子、最小销售模式 metadata，以及 T-203 的**平台支付 Webhook 验签与收件薄路由**；真实 Medusa cart loader、库存扣减、退款适配器和常驻 pg-boss worker 尚未接入，不能把“事件已入内存 Inbox”视为订单已完成。询价模块、候补模块、后台 Widget、真实邮件发送和物流履约集成仍未实现。
 
 ## 1. 本地依赖与环境
 
@@ -40,6 +40,10 @@ Copy-Item .env.example .env
 | `ALLOW_DEMO_SEED` | 仅非本地环境必需为 `true`；本地开发可不设置。显式设为 `false` 总是拒绝 |
 | `ALLOW_DEMO_SEED_CONFIRM` | 非本地环境必须精确设为 `I_UNDERSTAND_DEMO_DATA_WILL_BE_UPSERTED` |
 | `ALLOW_DEMO_SEED_WITH_EXISTING_BUSINESS_DATA` | 库中已有订单/客户时还必须显式设为 `true` 才能继续；不建议使用 |
+| `STRIPE_WEBHOOK_SECRET` | 可选；Stripe Webhook 签名密钥，未配置时 `/hooks/platform/stripe` 返回 503 |
+| `PAYPAL_WEBHOOK_ID` / `PAYPAL_CLIENT_ID` / `PAYPAL_CLIENT_SECRET` | 可选；PayPal 官方 Webhook 验签所需配置，缺一项即不启用 |
+| `PAYPAL_API_BASE_URL` | 正式环境默认 `https://api-m.paypal.com`；沙箱设为 `https://api-m.sandbox.paypal.com` |
+| `EMAIL_PROVIDER` / `EMAIL_FROM` / `RESEND_API_KEY` / `SENDGRID_API_KEY` | 可选邮件配置；当前演示默认 `noop`，不会真实发信 |
 
 `medusa-config.ts` 保留租户配置生成器约定的 `featureFlags.translation: true`，并显式注册 `@medusajs/medusa/translation`。已核对 `2.23.2`：Translation Module 在 `defineConfig` 默认模块列表中，但该版本没有独立的 `translation` feature flag，因此实际启用由模块注册保证；不额外引入翻译插件。
 
@@ -149,7 +153,7 @@ pnpm dev
 
 ## 6. 当前明确未实现
 
-- 未配置 Stripe/PayPal/Airwallex 密钥或支付 provider，也未实现支付回调；Region 仅启用 `pp_system_default`，不能据此宣称真实支付成功。
+- 未配置 Stripe/PayPal/Airwallex 真实密钥或支付 provider；平台回调路由支持 Stripe HMAC 与 PayPal 官方验签 API，但默认未启用，也未接入真实 cart/订单完成 worker。Region 仅启用 `pp_system_default`，不能据此宣称真实支付成功或真实回调已完成成单。
 - `inquiry` / `waitlist` 目前只是商品与品类 metadata，不会创建询价单或候补记录。
 - `showcase_only` 只是展示模式，不代表后台已有结构化销售模式编辑。
-- 未实现库存初始化、真实仓库/物流服务、税务申报、邮件通知和多语言翻译内容；四币种价格是演示金额，不代表实时汇率或真实报价。
+- 未实现库存初始化、真实仓库/物流服务、税务申报；事务邮件渲染与 HTTP Provider 位于独立 `@exportshop/notification-email` 包，但尚未接入本 Medusa 应用的自动触发与真实发送。四币种价格是演示金额，不代表实时汇率或真实报价。

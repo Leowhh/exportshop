@@ -843,23 +843,29 @@ export class DemoAtelierUpstreamEngine implements StorefrontUpstreamEngine {
     })
 
     if (outcome.type === "paid_pending_resolution") {
+      const refundMessage =
+        outcome.resolution === "auto_refunded"
+          ? "Payment has been safely refunded."
+          : outcome.resolution === "refund_pending"
+            ? "Payment is under review and the refund is being reconciled; contact support before retrying."
+            : "Payment is under manual review; contact support before retrying."
       if (outcome.reason === "AMOUNT_MISMATCH") {
         throw new PlatformError(
           "PRICE_CHANGED",
-          "Cart total changed while payment was in progress. Payment has been safely refunded.",
+          `Cart total changed while payment was in progress. ${refundMessage}`,
           409
         )
       }
       if (outcome.reason === "INSUFFICIENT_INVENTORY") {
         throw new PlatformError(
           "INSUFFICIENT_INVENTORY",
-          "Item sold out before order completion. Payment has been safely refunded.",
+          `Item sold out before order completion. ${refundMessage}`,
           409
         )
       }
       throw new PlatformError(
         "PRODUCT_UNAVAILABLE",
-        "Product became unavailable. Payment has been safely refunded.",
+        `Product became unavailable. ${refundMessage}`,
         409
       )
     }

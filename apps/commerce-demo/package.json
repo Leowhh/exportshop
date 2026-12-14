@@ -13,15 +13,20 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@exportshop/commerce-core": "workspace:*",
+    "@exportshop/notification-email": "workspace:*",
     "@medusajs/admin-sdk": "2.23.2",
     "@medusajs/admin-shared": "2.23.2",
     "@medusajs/cli": "2.23.2",
     "@medusajs/dashboard": "2.23.2",
     "@medusajs/framework": "2.23.2",
+    "@medusajs/icons": "2.23.2",
     "@medusajs/medusa": "2.23.2",
+    "@medusajs/ui": "4.3.2",
     "pg": "8.23.1",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "react-i18next": "18.0.1"
   },
   "devDependencies": {
     "@swc/core": "^1.7.28",

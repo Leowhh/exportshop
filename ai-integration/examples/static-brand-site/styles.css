@@ -1,0 +1,95 @@
+/* Host standalone brand styles (Nordic Studio — Editorial Static Brand Site)
+ * These rules belong exclusively to the host brand and MUST remain untouched by ExportShop.
+ */
+:root {
+  --brand-bg: #f6f2eb;
+  --brand-ink: #1e1b18;
+  --brand-accent: #8c4a2f;
+  --brand-border: #d9cfc1;
+  --brand-muted: #6c6258;
+  --brand-serif: Georgia, "Times New Roman", serif;
+  --brand-sans: "Helvetica Neue", Arial, sans-serif;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--brand-bg);
+  color: var(--brand-ink);
+  font-family: var(--brand-sans);
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+.brand-nav {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 20px 32px;
+  border-bottom: 1px solid var(--brand-border);
+  background-color: #f6f2eb;
+}
+
+.brand-logo {
+  font-family: var(--brand-serif);
+  font-size: 22px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--brand-ink);
+  text-decoration: none;
+}
+
+.brand-hero {
+  max-width: 960px;
+  margin: 48px auto 32px;
+  padding: 0 24px;
+}
+
+.brand-hero h1 {
+  font-family: var(--brand-serif);
+  font-size: 40px;
+  font-weight: 400;
+  margin: 0 0 12px;
+  color: #1e1b18;
+}
+
+.brand-cta {
+  display: inline-block;
+  padding: 10px 20px;
+  background-color: #8c4a2f;
+  color: #ffffff;
+  border-radius: 2px;
+  text-decoration: none;
+  font-size: 14px;
+}
+
+.brand-grid {
+  max-width: 960px;
+  margin: 0 auto 64px;
+  padding: 0 24px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 24px;
+}
+
+.brand-card {
+  border: 1px solid var(--brand-border);
+  padding: 20px;
+  background-color: #fbf9f5;
+}
+
+/* Scoped ExportShop theme mapping — ZERO global rules, only the 12 official --es-* tokens */
+.es-commerce {
+  --es-color-text: var(--brand-ink);
+  --es-color-background: #fbf9f5;
+  --es-color-primary: var(--brand-accent);
+  --es-color-primary-contrast: #ffffff;
+  --es-color-border: var(--brand-border);
+  --es-color-muted: var(--brand-muted);
+  --es-color-danger: #9e2a2b;
+  --es-color-success: #2f6f4e;
+  --es-font-family: inherit;
+  --es-font-size: 15px;
+  --es-radius: 2px;
+  --es-space-unit: 8px;
+}

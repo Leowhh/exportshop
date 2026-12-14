@@ -32,6 +32,18 @@ export interface StorefrontSdkOptions {
    * returning `{ email, externalUserId }` silently maps the buyer to a verified Customer!
    */
   resolveHostUser?: (req: Request) => Promise<HostBridgedUser | null>
+  /**
+   * Verifies an OAuth authorization code/token with the provider or a trusted
+   * server-side identity broker. The returned email must already be verified.
+   * There is intentionally no body-email fallback: an unconfigured provider
+   * fails closed with 503 BACKEND_UNAVAILABLE.
+   */
+  verifyOAuthIdentity?: (input: {
+    provider: "google" | "apple"
+    credential: string
+    redirectUri?: string
+    request: Request
+  }) => Promise<{ email: string; externalUserId: string; emailVerified: true }>
 }
 
 export interface StorefrontSdkInstance {
@@ -426,7 +438,20 @@ export function createStorefrontSdk(options: StorefrontSdkOptions): StorefrontSd
 
       if (subPath === "/cart/items" && method === "POST") {
         const body = await parseJsonBody(request)
-        const { marketId, locale } = detectMarketAndLocale(request)
+        const detected = detectMarketAndLocale(request)
+        // Catalog widgets may preview another market, but a non-empty bag has
+        // one transaction currency. Never silently reprice or replace it.
+        const requestedMarketId =
+          typeof body.marketId === "string" &&
+          options.tenant.markets.some((market) => market.id === body.marketId)
+            ? body.marketId
+            : undefined
+        const requestedLocale =
+          typeof body.locale === "string" && options.tenant.locales.includes(body.locale)
+            ? body.locale
+            : undefined
+        const marketId = requestedMarketId ?? detected.marketId
+        const locale = requestedLocale ?? detected.locale
         const existingCartId = cookies.readCartId(request)
 
         return await runIdempotentMutation(
@@ -442,6 +467,14 @@ export function createStorefrontSdk(options: StorefrontSdkOptions): StorefrontSd
             }
 
             let activeCart = existingCartId ? await upstream.getCart(existingCartId) : null
+            if (activeCart && activeCart.marketId !== marketId && activeCart.items.length > 0) {
+              throw new PlatformError(
+                "PRICE_CHANGED",
+                "Your shopping bag belongs to another market. Complete it or empty it before changing currency.",
+                409,
+                { cartMarketId: activeCart.marketId, requestedMarketId: marketId }
+              )
+            }
             if (!activeCart || activeCart.marketId !== marketId) {
               activeCart = await upstream.createCart({ marketId, locale })
             }
@@ -453,10 +486,23 @@ export function createStorefrontSdk(options: StorefrontSdkOptions): StorefrontSd
             })
             return { body: { cart: updated } }
           }, (body) => {
-            const result = body as { cart?: { id?: unknown } }
-            return typeof result.cart?.id === "string"
-              ? { setCookies: [cookies.buildCartCookie(result.cart.id)] }
-              : {}
+            const result = body as { cart?: { id?: unknown; marketId?: unknown; locale?: unknown } }
+            const setCookies: string[] = []
+            if (typeof result.cart?.id === "string") {
+              setCookies.push(cookies.buildCartCookie(result.cart.id))
+            }
+            // A market-specific add also persists its locale/market for later
+            // address/shipping reads, without changing an existing non-empty bag.
+            if (requestedMarketId && result.cart?.marketId === requestedMarketId) {
+              setCookies.push(
+                cookies.buildMarketCookie({
+                  marketId: result.cart.marketId,
+                  locale:
+                    typeof result.cart.locale === "string" ? result.cart.locale : locale,
+                })
+              )
+            }
+            return { setCookies }
           }
         )
       }
@@ -751,19 +797,55 @@ export function createStorefrontSdk(options: StorefrontSdkOptions): StorefrontSd
         if (provider !== "google" && provider !== "apple") {
           throw new PlatformError("AUTH_REQUIRED", "Unsupported OAuth provider.", 400)
         }
+        if (!options.verifyOAuthIdentity) {
+          throw new PlatformError(
+            "BACKEND_UNAVAILABLE",
+            "OAuth identity verification is not configured.",
+            503
+          )
+        }
+        const credential =
+          typeof body.credential === "string" && body.credential.trim()
+            ? body.credential.trim()
+            : typeof body.code === "string" && body.code.trim()
+              ? body.code.trim()
+              : ""
+        if (!credential) {
+          throw new PlatformError("AUTH_REQUIRED", "Missing OAuth credential.", 401)
+        }
+
+        // Resolve provider identity BEFORE entering the idempotency cache:
+        // email/externalUserId are untrusted claims and cannot select a subject.
+        let identity: { email: string; externalUserId: string; emailVerified: true }
+        try {
+          identity = await options.verifyOAuthIdentity({
+            provider,
+            credential,
+            ...(typeof body.redirectUri === "string" ? { redirectUri: body.redirectUri } : {}),
+            request,
+          })
+        } catch {
+          throw new PlatformError("AUTH_REQUIRED", "OAuth identity could not be verified.", 401)
+        }
+        if (
+          identity.emailVerified !== true ||
+          typeof identity.email !== "string" ||
+          !identity.email.includes("@") ||
+          !identity.externalUserId
+        ) {
+          throw new PlatformError("AUTH_REQUIRED", "OAuth identity is not verified.", 401)
+        }
+
         return await runIdempotentMutation(
           request,
           "store:account.oauth.callback",
-          typeof body.externalUserId === "string" && body.externalUserId.trim()
-            ? `${provider}:${body.externalUserId}`
-            : `${provider}:${String(body.email ?? "anonymous").toLowerCase()}`,
+          `${provider}:${identity.externalUserId}`,
           body,
           async () => {
             const linked = await upstream.authenticateVerifiedOAuthOrHostSso({
-              email: String(body.email ?? ""),
+              email: identity.email,
               provider,
-              externalUserId:
-                typeof body.externalUserId === "string" ? body.externalUserId : undefined,
+              externalUserId: identity.externalUserId,
               countryCode: typeof body.countryCode === "string" ? body.countryCode : undefined,
               marketingOptIn: Boolean(body.marketingOptIn),
             })
@@ -794,8 +876,9 @@ export function createStorefrontSdk(options: StorefrontSdkOptions): StorefrontSd
               marketingOptIn: Boolean(body.marketingOptIn),
             })
             return { body: { customer } }
-          },
-          sessionCookieForCustomerResult
+          }
+          // Registration is not authentication, including when the email
+          // already belongs to a verified customer. OTP/OAuth must prove ownership.
         )
       }
 

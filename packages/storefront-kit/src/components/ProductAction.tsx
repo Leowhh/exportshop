@@ -18,6 +18,10 @@ import {
 export interface ProductActionProps {
   product?: ProductDTO | null
   productHandle?: string
+  /** Catalog/transaction market for this widget; a non-empty other-market bag is rejected by the BFF. */
+  marketId?: string
+  /** Optional catalog locale override. */
+  locale?: string
   initialVariantId?: string
   variantId?: string
   onVariantChange?: (variant: VariantDTO) => void
@@ -85,6 +89,8 @@ function resolveAction(product: ProductDTO, variant: VariantDTO | undefined): Re
 export function ProductAction({
   product: suppliedProduct,
   productHandle,
+  marketId,
+  locale,
   initialVariantId,
   variantId: controlledVariantId,
   onVariantChange,
@@ -105,7 +111,11 @@ export function ProductAction({
 }: ProductActionProps) {
   const commerce = useCommerce()
   const handle = suppliedProduct?.handle ?? productHandle ?? null
-  const catalog = useProduct(handle, {}, { enabled: !suppliedProduct && Boolean(handle) })
+  const catalog = useProduct(
+    handle,
+    { ...(marketId ? { marketId } : {}), ...(locale ? { locale } : {}) },
+    { enabled: !suppliedProduct && Boolean(handle) }
+  )
   const product = suppliedProduct ?? catalog.product
   const [internalVariantId, setInternalVariantId] = useState(
     controlledVariantId ?? initialVariantId ?? ""
@@ -138,7 +148,12 @@ export function ProductAction({
 
   const addToCart = useCommerceAction(
     "cart.add_item",
-    async (input: { variantId: string; quantity: number }, action) => {
+    async (input: {
+      variantId: string
+      quantity: number
+      marketId?: string
+      locale?: string
+    }, action) => {
       const response = await commerce.client.addCartItem(input, { action })
       commerce.setCart(response.cart)
       return response
@@ -289,7 +304,12 @@ export function ProductAction({
             onClick={() => {
               if (!selectedVariant) return
               void addToCart
-                .execute({ variantId: selectedVariant.variantId, quantity })
+                .execute({
+                  variantId: selectedVariant.variantId,
+                  quantity,
+                  ...(marketId ? { marketId } : {}),
+                  ...(locale ? { locale } : {}),
+                })
                 .catch(() => undefined)
             }}
           >

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nordic Studio — Editorial Objects</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/vendor/exportshop/embed.css" />
+  </head>
+  <body>
+    <header class="brand-nav">
+      <a class="brand-logo" href="/">Nordic Studio</a>
+      <nav aria-label="Brand navigation">
+        <a class="brand-cta" href="#collection">Collection</a>
+        <button
+          type="button"
+          data-es-cart-toggle
+          data-es-cart-label="Bag"
+          data-es-base-path="/api/commerce"
+        ></button>
+      </nav>
+    </header>
+
+    <main>
+      <section class="brand-hero">
+        <h1>Architectural Objects for Quiet Spaces</h1>
+        <p>
+          An independent static brand site fused with ExportShop commerce widgets
+          without React, build tooling, or global CSS overrides.
+        </p>
+      </section>
+
+      <section id="collection" class="brand-grid">
+        <article class="brand-card">
+          <h2>Travertine Monolith Lamp</h2>
+          <div
+            data-es-product="travertine-desk-lamp"
+            data-es-market="us"
+            data-es-locale="en"
+            data-es-checkout-href="/checkout"
+          ></div>
+        </article>
+
+        <article class="brand-card">
+          <h2>Solid Walnut Architectural Table</h2>
+          <div
+            data-es-product="monolith-dining-table"
+            data-es-market="us"
+            data-es-locale="en"
+          ></div>
+        </article>
+
+        <article class="brand-card">
+          <h2>Cast Bronze Vessel No. 04</h2>
+          <div
+            data-es-product="cast-bronze-vessel-04"
+            data-es-market="us"
+            data-es-locale="en"
+          ></div>
+        </article>
+
+        <article class="brand-card">
+          <h2>Basalt Equilibrium Study</h2>
+          <div
+            data-es-product="basalt-study-2024"
+            data-es-market="us"
+            data-es-locale="en"
+          ></div>
+        </article>
+      </section>
+    </main>
+
+    <script src="/vendor/exportshop/embed.iife.js"></script>
+    <script>
+      if (window.ExportShop) {
+        window.ExportShop.scan({
+          basePath: "/api/commerce",
+          shadowDom: false,
+          checkoutHref: "/checkout",
+        })
+      }
+    </script>
+  </body>
+</html>
